@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +182,7 @@ def open_target(
     payload = {"op": "open_target", "target": target, "args": args or []}
     # URLs share a single idempotency key regardless of which launcher was used.
     if "://" in (target or ""):
-        return open_url(target, browser="chrome", dry_run=dry_run, request_id=request_id, adapters=ad, gate=g)
+        return open_url(target, dry_run=dry_run, request_id=request_id, adapters=ad, gate=g)
     blocked = _check_gate("open_target", dry_run, g, request_id, payload=payload)
     if blocked:
         return blocked
@@ -244,7 +243,7 @@ def open_target(
 
 def open_url(
     url: str,
-    browser: str = "chrome",
+    browser: str = "auto",
     new_window: bool = False,
     dry_run: bool = False,
     request_id: str | None = None,
@@ -253,6 +252,11 @@ def open_url(
 ) -> dict[str, Any]:
     ad = adapters or default_adapters()
     g = gate or get_gate()
+    from .visible_search import plain_search_url, search
+    if not new_window and (intent := plain_search_url(url)):
+        return search(*intent, browser, adapters=ad, gate=g, dry_run=dry_run, request_id=request_id)
+    if browser == "auto":
+        browser = "chrome"
     payload = {"op": "open_url", "url": url, "browser": browser, "new_window": new_window}
     blocked = _check_gate("open_url", dry_run, g, request_id, payload=payload)
     if blocked:
@@ -283,17 +287,15 @@ def open_url(
 
 def youtube_search(
     query: str,
-    browser: str = "chrome",
+    browser: str = "auto",
     dry_run: bool = False,
     request_id: str | None = None,
     adapters: AdapterBundle | None = None,
     gate: GateService | None = None,
 ) -> dict[str, Any]:
-    q = (query or "").strip()
-    if not q or len(q) > 200:
-        return {"ok": False, "code": ErrorCode.INVALID_INPUT.value, "detail": "invalid_query"}
-    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q)
-    return open_url(url, browser=browser, dry_run=dry_run, request_id=request_id, adapters=adapters, gate=gate)
+    from .visible_search import search
+    return search("youtube", query, browser, dry_run=dry_run, request_id=request_id,
+                  adapters=adapters, gate=gate)
 
 
 def _find_hwnd(target: str) -> int | None:

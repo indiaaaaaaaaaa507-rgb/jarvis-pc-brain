@@ -13,7 +13,9 @@ import threading
 import time
 import uuid
 
-EXE = Path(__file__).resolve().parents[2] / "native/bin/Release/net9.0-windows/Jarvis.Windows.exe"
+EXE = Path(__file__).resolve().parents[2] / "native/bin/Release/net9.0-windows/Jarvis.Windows.Live.exe"
+if not EXE.is_file():
+    EXE = EXE.with_name("Jarvis.Windows.exe")
 
 
 def _reader(stream, responses, pending):

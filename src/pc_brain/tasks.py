@@ -14,7 +14,7 @@ from .smart_actions import SHORTCUT_PRESETS
 BROWSERS = {"chrome": "chrome", "edge": "msedge", "brave": "brave", "firefox": "firefox"}
 BROWSER_KEYS = set("""new_tab close_tab reopen_tab next_tab prev_tab address_bar back forward history
 downloads tab_search last_tab first_tab reload_no_cache""".split())
-APPS = {"क्रोम": "chrome", "गूगल क्रोम": "chrome", "नोटपैड": "notepad", "टेलीग्राम": "telegram",
+APPS = {"क्रोम": "chrome", "गूगल क्रोम": "chrome", "ब्रेव": "brave", "नोटपैड": "notepad", "टेलीग्राम": "telegram",
         "पेंट": "paint", "कैलकुलेटर": "calc", "पावरपॉइंट": "powerpoint", "एज": "edge",
         "google chrome": "chrome", "microsoft edge": "edge", "file explorer": "explorer"}
 ALIASES = {"previous tab": "prev_tab", "restore tab": "reopen_tab", "refresh page": "refresh",
@@ -37,16 +37,37 @@ def app(s):
     return APPS.get(s.casefold(), s)
 
 
+def _search(text):
+    browser = r"(google chrome|chrome|brave|edge|ब्रेव|क्रोम|एज)"
+    target = ""
+    if m := re.fullmatch(browser + r" (?:mein|me|में|pe|par|पर|पे|on) (.+)", text, re.I):
+        target, text = app(m[1]).casefold(), m[2]
+    elif m := re.fullmatch(r"(.+) (?:in|on) " + browser, text, re.I):
+        text, target = m[1], app(m[2]).casefold()
+    service = r"(youtube|यूट्यूब|google|गूगल)"
+    if m := re.fullmatch(r"(?:search|सर्च) (.+?) (?:on|in) " + service, text, re.I):
+        site, q = m[2], m[1]
+    elif m := re.fullmatch(r"(?:(?:search|सर्च) )?" + service +
+                           r"(?: (?:pe|par|पर|पे|mein|में))? (?:search |सर्च )?(?:for )?(.+)", text, re.I):
+        site, q = m[1], m[2]
+    elif m := re.fullmatch(r"(?:search for|web search) (.+)", text, re.I):
+        site, q = "google", m[1]
+    else:
+        return None
+    kind = "youtube" if site.casefold() in ("youtube", "यूट्यूब") else "google"
+    if kind == "google" and re.search(r" " + EXPLAIN + "$", q, re.I):
+        q = re.sub(r" " + EXPLAIN + "$", "", q, flags=re.I)
+        kind = "google_research" if not target else "google"
+    q = re.sub(r" (?:search |सर्च )?" + DO + "$", "", q, flags=re.I)
+    return Intent(kind, q, target)
+
+
 def parse(text: str) -> Intent | None:
     text = re.sub(r"^(?:hey jarvis|jarvis|जार्विस|please)[, ]+", "", text, flags=re.I)
     if m := re.fullmatch(r"(?:research karo|research|explain|समझाओ|रिसर्च करो) (.+)", text, re.I):
         return Intent("research", m[1])
-    if m := re.fullmatch(r"(?:google|गूगल)(?: (?:pe|par|पर|पे))? (?:search |सर्च )?(.+)", text, re.I):
-        q = re.sub(r" " + EXPLAIN + "$", "", m[1], flags=re.I)
-        verb = "google_research" if q != m[1] else "google"
-        return Intent(verb, re.sub(r" (?:search |सर्च )?" + DO + "$", "", q, flags=re.I))
-    if m := re.fullmatch(r"(?:search(?: google)? for|search google|web search) (.+)", text, re.I):
-        return Intent("google", m[1])
+    if search := _search(text):
+        return search
     if m := re.fullmatch(r"(.+?) (?:khol do|kholo|खोलो|खोल दो|open karo|ओपन करो)", text, re.I):
         if not re.search(r" (?:mein|me|में) ", text, re.I):
             return Intent("open", app(m[1]).casefold())
@@ -136,7 +157,7 @@ def _scan(task, ad, gate, hwnd, identity):
             break
         previous = lines
         moved = smart_scroll(direction="down", amount=3, window_title=str(hwnd), mode="fast",
-                             allow_visual_fallback=False, show_marker=False, adapters=ad, gate=gate)
+                             allow_visual_fallback=False, show_marker=True, adapters=ad, gate=gate)
         if not moved.get("ok"):
             return moved
         if moved.get("at_end") and moved.get("steps_executed") == 0:
@@ -149,6 +170,10 @@ def _scan(task, ad, gate, hwnd, identity):
 
 def execute(task, *, dry_run, request_id, gate, adapters):
     """Bounded skills with per-step checks and no automatic retry of mutations."""
+    if task.kind in ("google", "youtube"):
+        from .visible_search import search
+        return search(task.kind, task.value, task.target, dry_run=dry_run, request_id=request_id,
+                      gate=gate, adapters=adapters)
     if task.kind in ("research", "google_research"):
         if len(task.value) > 300:
             return _fail("INVALID_INPUT", "Use at most 300 characters for research.")

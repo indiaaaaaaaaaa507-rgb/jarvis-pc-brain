@@ -22,3 +22,4 @@ os.environ["PC_BRAIN_MUTEX_NAME"] = f"Local\\PcBrainTestMutex_{uuid.uuid4().hex[
 os.environ["TEMP"] = str(_ROOT / "tmp")
 os.environ["TMP"] = str(_ROOT / "tmp")
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+os.environ["PC_BRAIN_DISABLE_OVERLAY_BRIDGE"] = "1"

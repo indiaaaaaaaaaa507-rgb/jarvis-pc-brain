@@ -42,6 +42,8 @@ internal static class Program
                     {
                         "ping" => new { ok = true, version = 1, role = args[2] },
                         "scan" when args[2] == "view" => Perception.Scan(data),
+                        "browser" when args[2] == "view" => Perception.Browser(data),
+                        "hit" when args[2] == "view" => Perception.Hit(data),
                         "revision" when args[2] == "view" => new { ok = true, revision = Perception.Revision },
                         "emit" when args[2] == "input" => Actuator.Dispatch(data),
                         _ => new { ok = false, code = "INVALID_OPERATION" }

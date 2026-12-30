@@ -41,6 +41,7 @@ def show_target_marker(
     duration_ms: int = 1800,
     marker_id: str = TARGET_MARKER_PREFIX,
     show_ripple: bool = False,
+    cursor_ms: int = 0,
 ) -> dict[str, Any]:
     """Draw a non-destructive click-through target indicator in physical screen pixels."""
     dur = max(250, min(int(duration_ms), 15_000))
@@ -60,6 +61,7 @@ def show_target_marker(
         "color": color,
         "duration_ms": dur,
         "show_ripple": bool(show_ripple),
+        "cursor_ms": cursor_ms,
     }
     if has_box:
         payload["width"] = float(width)
@@ -102,6 +104,11 @@ def show_target_marker(
         return {"ok": sent > 0, "overlay_marked": sent > 0, "mode": "legacy_fallback", "id": marker_id}
 
     return {"ok": False, "overlay_marked": False, "mode": "unavailable"}
+
+
+def show_input_activity(action: str, cursor_ms: int = 650) -> None:
+    """Only generic action labels, never keystrokes, field values or URLs."""
+    _send_overlay({"cmd": "activity", "tool": action, "cursor_ms": cursor_ms}, timeout_s=0.10)
 
 
 def clear_target_marker(prefix: str = TARGET_MARKER_PREFIX) -> bool:

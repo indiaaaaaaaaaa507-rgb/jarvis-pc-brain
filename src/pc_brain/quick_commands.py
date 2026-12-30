@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import time
-from urllib.parse import quote_plus
 from typing import Any
 
 from .config import APP_REGISTRY
 from .gate import get_gate
-from .search_apps import open_target, open_url, window_action, youtube_search
+from .search_apps import open_target, open_url, window_action
 from .smart_actions import smart_action
 from . import tasks
 
@@ -18,7 +17,7 @@ PRESETS = {"desktop": "desktop", "show desktop": "desktop", "settings": "setting
 SITES = {"youtube": "https://www.youtube.com/", "google": "https://www.google.com/"}
 EXAMPLES = ["open notepad", "open calculator", "open file explorer", "settings", "show desktop",
             "focus Chrome", "snap left Notepad", "research Windows UI Automation", "google New Delhi weather",
-            "new tab in Chrome", "read page in Chrome", "copy all in Notepad", "mark Snow in Telegram", "engine status"]
+            "youtube new songs in Brave", "new tab in Chrome", "read page in Chrome", "copy all in Notepad", "mark Snow in Telegram", "engine status"]
 
 
 def run_command(command: str, *, dry_run: bool = False, request_id: str | None = None,
@@ -53,13 +52,6 @@ def run_command(command: str, *, dry_run: bool = False, request_id: str | None =
         result = open_url(SITES[name], **options)
     elif name.startswith(("https://", "http://")) and " " not in name:
         result = open_url(text[5:] if lower.startswith("open ") else text, **options)
-    elif task and task.kind == "google":
-        browser = next((k for k in ("chrome", "edge", "brave") if k in APP_REGISTRY), "chrome")
-        result = open_url("https://www.google.com/search?q=" + quote_plus(task.value), browser=browser, **options)
-        if result.get("ok") and not dry_run:
-            result.update(verified=False, status="browser_launch_requested")
-    elif lower.startswith("youtube "):
-        result = youtube_search(text[8:], **options)
     elif task and task.kind != "open":
         result = tasks.execute(task, **options)
     else:

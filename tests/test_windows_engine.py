@@ -11,6 +11,8 @@ pytestmark = pytest.mark.skipif(os.name != "nt" or not native.EXE.exists(), reas
 
 def test_native_session_and_preview():
     assert native.view.ready() and native.actuator.ready()
+    assert native.view.call("browser", hwnd=0, pid=0)["code"] == "TARGET_CHANGED"
+    assert native.actuator.call("browser", hwnd=0, pid=0)["code"] == "INVALID_OPERATION"
     info = native.actuator.call("emit", kind="char", ch="🚀", hwnd=0, preview=True)
     assert info == {"ok": True, "count": 4, "size": 40}
     assert native.actuator.call("emit", kind="mouse", hwnd=0, preview=True,

@@ -17,7 +17,7 @@ import json
 import math
 import os
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .adapters import (
     AdapterBundle,
@@ -39,7 +39,7 @@ from .coords import (
 )
 from .gate import GateService, get_gate
 from .models import ActionStatus, ErrorCode, TaskState
-from .overlay_bridge import show_target_marker
+from .overlay_bridge import show_input_activity, show_target_marker
 from .screen_vision import get_observation
 
 INPUT_MOUSE = 0
@@ -470,9 +470,13 @@ def _move_cursor_smooth(
 ) -> tuple[bool, str, str, int]:
     sx, sy = ad.win32.get_cursor_pos()
     path = build_motion_path(sx, sy, tx, ty, mode=mode, steps_override=steps_override, bounds=bounds, curved=curved)
-    _, prof = resolve_motion_mode(mode)
+    name, prof = resolve_motion_mode(mode)
     total_ms = int(prof["duration_ms"] if duration_ms is None else max(0, min(int(duration_ms), 2000)))
-    step_sleep = (total_ms / 1000.0) / max(len(path), 1) if len(path) > 1 and total_ms > 0 else 0.0
+    if name == "fast" and duration_ms is None:
+        total_ms = min(total_ms, 36 + int(math.hypot(tx - sx, ty - sy) / 20))
+    # Pace against the start time so IPC/guard overhead does not accumulate per step.
+    started = ad.clock.monotonic()
+    interval = total_ms / 1000 / max(1, len(path) - 1)
     emitted = 0
     for px, py in path:
         ok, c, r = _emit_guarded_mouse(
@@ -491,8 +495,10 @@ def _move_cursor_smooth(
         if not ok:
             return False, c, r, emitted
         emitted += 1
-        if step_sleep and emitted < len(path):
-            ad.clock.sleep(step_sleep)
+        if interval and emitted < len(path):
+            remaining = started + emitted * interval - ad.clock.monotonic()
+            if remaining > 0:
+                ad.clock.sleep(remaining)
     return True, ErrorCode.OK.value, "", emitted
 
 
@@ -546,8 +552,8 @@ def mouse_action(
     delta: int = 0,
     steps: int | None = None,
     duration_ms: int | None = None,
-    mode: str = "balanced",
-    show_marker: bool = False,
+    mode: str = "fast",
+    show_marker: bool = True,
     marker_label: str = "",
     marker_bounds: tuple[int, int, int, int] | None = None,
     dry_run: bool = False,
@@ -556,6 +562,7 @@ def mouse_action(
     deadline_s: float = 5.0,
     adapters: AdapterBundle | None = None,
     gate: GateService | None = None,
+    before_click: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     ad = adapters or default_adapters()
@@ -634,7 +641,8 @@ def mouse_action(
                 label=marker_label,
                 kind="box" if bw >= 4 and bh >= 4 else "ring",
                 show_ripple=(act in ("click", "double_click", "right_click", "middle_click")),
-                duration_ms=1400,
+                duration_ms=750 if mode_name == "fast" else 1400,
+                cursor_ms=max(650, (duration_ms or 0) + 500, 1100 if act == "drag" else 0),
             )
             overlay_marked = bool(mres.get("overlay_marked"))
 
@@ -718,7 +726,13 @@ def mouse_action(
                 ok, c, r = _approach(cx, cy)
                 if not ok:
                     return _abort(c, r, stage="before_down", move_steps=move_steps_emitted)
-                ad.clock.sleep(0.01)
+                if mode_name != "fast":
+                    ad.clock.sleep(0.01)
+                if before_click is not None and not before_click():
+                    return _abort(ErrorCode.TARGET_CHANGED.value, "control_changed_before_click")
+                actual_x, actual_y = ad.win32.get_cursor_pos()
+                if max(abs(actual_x - cx), abs(actual_y - cy)) > 3:
+                    return _abort(ErrorCode.PHYSICAL_INPUT.value, "cursor_missed_target")
                 ok, c, r = _emit_guarded_mouse(inp, g, ad, target_hwnd, down_f, deadline_mono=deadline_mono, check_takeover=True, held_vks=_held_vk_set(), baseline_down_vks=baseline_vks)
                 if not ok:
                     return _abort(c, r, stage="at_down", move_steps=move_steps_emitted)
@@ -836,6 +850,7 @@ def mouse_action(
         "x": cx,
         "y": cy,
         "cursor_after": [after_x, after_y],
+        "verification_scope": "input_only",
         "move_steps": move_steps_emitted,
         "released_all": released_all,
         "release_errors": release_errors,
@@ -856,8 +871,8 @@ def mouse_draw_path(
     points: list[list[int]],
     button: str = "left",
     step_delay_ms: int | None = None,
-    mode: str = "balanced",
-    show_marker: bool = False,
+    mode: str = "fast",
+    show_marker: bool = True,
     dry_run: bool = False,
     request_id: str | None = None,
     deadline_s: float = 10.0,
@@ -893,7 +908,8 @@ def mouse_draw_path(
         if show_marker:
             xs = [int(p[0]) for p in points]
             ys = [int(p[1]) for p in points]
-            show_target_marker(x=min(xs), y=min(ys), width=max(8, max(xs) - min(xs)), height=max(8, max(ys) - min(ys)), label="Draw path", kind="box", duration_ms=1400)
+            show_target_marker(x=min(xs), y=min(ys), width=max(8, max(xs) - min(xs)), height=max(8, max(ys) - min(ys)), label="Draw path", kind="box", duration_ms=1400,
+                               cursor_ms=500 + len(points) * (12 if step_delay_ms is None else step_delay_ms))
 
         inp = _input_of(ad, target_hwnd)
         down_f, up_f = _button_flags(button)
@@ -956,7 +972,7 @@ def click_id(
     clicks: int = 1,
     expected_name: str | None = None,
     expected_role: str | None = None,
-    mode: str = "balanced",
+    mode: str = "fast",
     show_marker: bool = True,
     dry_run: bool = False,
     request_id: str | None = None,
@@ -1047,10 +1063,10 @@ def smart_scroll(
     window_title: str | None = None,
     x: int | None = None,
     y: int | None = None,
-    mode: str = "balanced",
+    mode: str = "fast",
     stop_on_end: bool = True,
     allow_visual_fallback: bool = True,
-    show_marker: bool = False,
+    show_marker: bool = True,
     dry_run: bool = False,
     request_id: str | None = None,
     deadline_s: float = 8.0,
@@ -1159,7 +1175,8 @@ def smart_scroll(
             }
 
         if show_marker:
-            show_target_marker(x=tx, y=ty, label=f"Scroll {d}", kind="ring", duration_ms=1100)
+            show_target_marker(x=tx, y=ty, label=f"Scroll {d}", kind="ring", duration_ms=800,
+                               cursor_ms=650 + notches * prof["scroll_gap_ms"])
 
         inp = _input_of(ad, target_hwnd)
         baseline_vks = _snapshot_baseline_down_vks(ad)
@@ -1288,13 +1305,14 @@ _VK_MAP: dict[str, int] = {
 
 def send_hotkey(
     combo: str,
-    mode: str = "balanced",
+    mode: str = "fast",
     dry_run: bool = False,
     request_id: str | None = None,
     deadline_s: float = 3.0,
     adapters: AdapterBundle | None = None,
     gate: GateService | None = None,
     expected_hwnd: int | None = None,
+    expected_field: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     ad = adapters or default_adapters()
@@ -1338,9 +1356,14 @@ def send_hotkey(
         released_all = True
         release_errors = 0
         hold_s = float(prof["key_hold_ms"]) / 1000.0
+        show_input_activity("Keyboard")
         phases.append("act")
         try:
             for vk in vks:
+                if expected_field:
+                    field = get_focused_element_safe(ad) or {}
+                    if field.get("runtime_id") != expected_field or field.get("is_password"):
+                        return {"ok": False, "code": "TARGET_CHANGED", "detail": "focused_control_changed"}
                 ok, c, r = _emit_guarded_vk(
                     inp,
                     g,
@@ -1437,7 +1460,7 @@ def type_unicode_text(
     press_enter: bool = False,
     chunk_size: int = 1,
     pacing_ms: int | None = None,
-    mode: str = "balanced",
+    mode: str = "fast",
     verify_text: bool = True,
     dry_run: bool = False,
     request_id: str | None = None,
@@ -1479,6 +1502,7 @@ def type_unicode_text(
         if ad.win32.is_focused_password_field():
             return {"ok": False, "blocked": True, "action_status": ActionStatus.BLOCKED.value, "code": ErrorCode.PROTECTED_TARGET.value, "reason": "password_or_protected_field", "requires_user": True, "phases": phases}
 
+        show_input_activity("Typing", min(15000, 650 + len(norm_text) * (prof["type_pacing_ms"] + 4)))
         if draft:
             return _one_draft(ad, g, target_hwnd, norm_text, request_id, req_payload, deadline_mono)
         before_focus = get_focused_element_safe(ad) if verify_text else None
@@ -1499,7 +1523,7 @@ def type_unicode_text(
                     target_hwnd,
                     deadline_mono=deadline_mono,
                     check_takeover=True,
-                    check_password=True,
+                    check_password=not expected_field,  # Field guard below also checks password.
                     held_vks=set(held_enter),
                     baseline_down_vks=baseline_vks,
                 )

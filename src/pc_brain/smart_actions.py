@@ -81,7 +81,7 @@ def smart_action(
     focus_target: str | None = None,
     hotkey: str | None = None,
     url: str | None = None,
-    browser: str = "chrome",
+    browser: str = "auto",
     type_text: str | None = None,
     press_enter: bool = False,
     dry_run: bool = False,
@@ -158,8 +158,11 @@ def smart_action(
         elif not dry_run and (combo or type_text):
             target = ad.win32.get_foreground_hwnd()
         if url:
-            if failure := result("url", open_url(url, browser=browser, **options("url"))):
+            opened = open_url(url, browser=browser, **options("url"))
+            if failure := result("url", opened):
                 return failure
+            if "search_verified" in opened or "plan" in opened:
+                return {**opened, "steps": steps, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}
         if combo:
             if failure := result("hotkey", send_hotkey(combo, expected_hwnd=target, **options("hk"))):
                 return failure

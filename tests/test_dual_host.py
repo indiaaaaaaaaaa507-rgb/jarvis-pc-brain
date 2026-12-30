@@ -88,4 +88,5 @@ def test_retry_does_not_launch_twice_or_accept_a_changed_request(tmp_path, monke
     assert quick_commands.run_command("open notepad", **opts)["duplicate_blocked"]
     assert quick_commands.run_command("open calculator", **opts)["detail"] == "request_id_payload_mismatch"
     assert len(launcher.calls) == 1
-    assert quick_commands.run_command("google test words", dry_run=True)["url"].endswith("test+words")
+    preview = quick_commands.run_command("google test words", dry_run=True)
+    assert preview["plan"][-1] == "verify_results" and "url" not in preview
