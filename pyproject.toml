@@ -1,0 +1,30 @@
+[project]
+name = "jarvis-pc-brain"
+version = "0.4.0"
+description = "Zero-cost, zero-API, fail-closed local MCP server giving Codex and Antigravity deep Windows screen vision, precision input, scoped project memory, Office and media tools."
+requires-python = ">=3.12"
+dependencies = [
+    "mcp[cli]>=2.0,<3.0",
+    "mss>=9.0",
+    "pillow>=10.0",
+    "psutil>=5.9",
+    "pywin32>=306",
+    "comtypes>=1.4",
+    "pywinauto>=0.6.8",
+    "python-pptx>=1.0",
+    "openpyxl>=3.1",
+    "numpy>=1.26",
+    "playwright>=1.48,<2",
+    "lxml>=5",
+    "truststore>=0.10",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

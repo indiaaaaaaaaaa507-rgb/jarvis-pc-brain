@@ -1,0 +1,59 @@
+{
+  "version": "0.2.1",
+  "note": "In-process fake-adapter timings, isolated paused stdio timings, and real FFmpeg hardware timings are separated; UTF-8 bytes != exact model tokens.",
+  "in_process_fake_adapter": {
+    "quick_cached": {
+      "n": 30,
+      "min_ms": 0.25,
+      "p50_ms": 0.893,
+      "p95_ms": 1.222,
+      "max_ms": 1.586,
+      "bytes_median": 224
+    },
+    "quick_unchanged": {
+      "n": 30,
+      "min_ms": 0.644,
+      "p50_ms": 0.679,
+      "p95_ms": 0.735,
+      "max_ms": 0.736,
+      "bytes_median": 98
+    }
+  },
+  "isolated_mcp_stdio": {
+    "cold_init_ms": 1669.12,
+    "tool_count": 28,
+    "paused_quick_stdio": {
+      "n": 30,
+      "min_ms": 2.371,
+      "p50_ms": 3.132,
+      "p95_ms": 4.67,
+      "max_ms": 4.78,
+      "bytes_median": 161
+    }
+  },
+  "nvenc_vs_libx264_1080x1920_30fps_4M": {
+    "2s_median_encode_ms": {
+      "h264_nvenc": 626.68,
+      "libx264": 637.06
+    },
+    "2s_cold_nvenc_ms": 1275.32,
+    "10s_encode_ms": {
+      "h264_nvenc": 1277.48,
+      "libx264": 2789.2
+    },
+    "10s_decode_ms": {
+      "h264_nvenc": 316.01,
+      "libx264": 358.67
+    },
+    "10s_bytes": {
+      "h264_nvenc": 5785465,
+      "libx264": 5156063
+    },
+    "10s_frames": 300,
+    "decode_errors": 0
+  },
+  "legacy_v0_1_reference": {
+    "default_get_pc_context_p50_ms": 183.14,
+    "default_get_pc_context_bytes": 6006
+  }
+}
