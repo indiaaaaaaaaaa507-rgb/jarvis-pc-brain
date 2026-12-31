@@ -8,7 +8,7 @@ from .config import APP_REGISTRY
 from .gate import get_gate
 from .search_apps import open_target, open_url, window_action
 from .smart_actions import smart_action
-from . import tasks
+from . import tasks, security_guard
 
 ALIASES = {"calculator": "calc", "file explorer": "explorer", "files": "explorer",
            "vs code": "vscode", "google chrome": "chrome", "power point": "powerpoint"}
@@ -17,7 +17,11 @@ PRESETS = {"desktop": "desktop", "show desktop": "desktop", "settings": "setting
 SITES = {"youtube": "https://www.youtube.com/", "google": "https://www.google.com/"}
 EXAMPLES = ["open notepad", "open calculator", "open file explorer", "settings", "show desktop",
             "focus Chrome", "snap left Notepad", "research Windows UI Automation", "google New Delhi weather",
-            "youtube new songs in Brave", "new tab in Chrome", "read page in Chrome", "copy all in Notepad", "mark Snow in Telegram", "engine status"]
+            "youtube new songs in Brave", "browser map in Brave", "list tabs in Chrome",
+            "switch to tab YouTube in Brave", "hover button Search", "focus field Search",
+            "tab 2 in Brave", "batch list tabs in Brave | list fields | locate field Search",
+            "mute video in Brave", "new tab in Chrome", "read page in Chrome", "copy all in Notepad",
+            "mark Snow in Telegram", "engine status"]
 
 
 def run_command(command: str, *, dry_run: bool = False, request_id: str | None = None,
@@ -25,8 +29,19 @@ def run_command(command: str, *, dry_run: bool = False, request_id: str | None =
     """Only dispatch specifically supported operations. Never interpret a shell command."""
     start = time.perf_counter()
     g = gate or get_gate()
+    if not isinstance(command, str) or len(command) > 4160 or any(ord(ch) < 32 or ord(ch) == 127 for ch in command):
+        return {"ok": False, "code": "INVALID_INPUT", "detail": "Use a single-line command."}
+    if security_guard.TAGS.search(command):
+        return security_guard.blocked()
     text = " ".join(command.split())
     lower = text.casefold()
+    if lower.startswith("batch "):
+        from .browser_batch import run_batch
+        result = run_batch(text[6:].split("|"), dry_run=dry_run, request_id=request_id, gate=g, adapters=adapters)
+        if result.get("observations"):
+            result["points"] = [f"{obs['step']}. {p}" for obs in result.pop("observations") for p in obs["points"]]
+            result["provider"] = "UI Automation"
+        return result
     if lower in ("help", "?"):
         return {"ok": True, "examples": EXAMPLES, "apps": sorted(APP_REGISTRY)}
     if lower == "status":
@@ -37,7 +52,6 @@ def run_command(command: str, *, dry_run: bool = False, request_id: str | None =
         return {"ok": True, "engine": diagnostics() if not dry_run else {"dry_run": True}}
     if not text or len(text) > 512:
         return {"ok": False, "code": "INVALID_INPUT", "detail": "Enter a command of 1 to 512 characters."}
-
     options = dict(dry_run=dry_run, request_id=request_id, gate=g, adapters=adapters)
     task = tasks.parse(text)
     name = lower.removeprefix("open ")

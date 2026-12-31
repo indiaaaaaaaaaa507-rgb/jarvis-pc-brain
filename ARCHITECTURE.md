@@ -7,6 +7,7 @@ See [Jarvis Smart](JARVIS-SMART.md) for the current Windows engine, local comman
 Antigravity skill / task planner
   -> mcp_server.py (33 tools over stdio)
   -> quick_commands.py -> tasks.py -> research.py or guarded desktop operations
+  -> browser_controls.py or visible_search.py -> browser_session.py
   -> windows_engine.py -> two private .NET named pipes for UIA and SendInput
   -> gate.py (fail-closed startup, user-arm latch, StopToken, single-writer mutex, idempotency ledger)
   -> pc_context.py / screen_vision.py / project_index.py / office_tools.py / media_tools.py
@@ -14,6 +15,8 @@ Antigravity skill / task planner
   -> Guarded Windows / Browser / Office / FFmpeg execution
   -> Compact redacted result + metadata-only log (logging_util.py -> bounded JSONL)
 ```
+
+Browser commands enter through the HUD's private `scripts/run_host.py` palette subprocess or the `jarvis` MCP tool. The shared session owns the browser identity, selected tab, deadline and pointer checks. `native/Browser.cs` reads UI Automation properties in bulk. Only read-only lookups can reuse the previous map. A fresh hit test binds clicks to current controls. During typing the worker checks the selected tab and focused control, then compares the field by length and hash. Actions still use the guarded Windows input adapter. See [browser commands](JARVIS-SMART.md) and [measurements](BENCHMARKS.md).
 
 ## Trust Boundaries & Security Design
 - **Fail-Closed Startup**: Both `gate_state.json` (PC-Brain own latch) and `AntigravitySkydive\state.json` must be readable and explicitly unpaused/armed. Missing, unreadable, or corrupt state blocks all mutating operations.

@@ -81,6 +81,46 @@ def test_utf16_pair_sent_together_and_partial_failure_is_reported():
         assert adapter.send_unicode_char("A") == 0
 
 
+def test_composer_uses_layout_keys_and_releases_shift(tmp_path, monkeypatch):
+    import hashlib
+    g, ad, w, cap, inp, _, _ = _env_fixture(tmp_path, monkeypatch)
+    w.get_window_process_name = lambda pid: "Antigravity.exe"
+    w.printable_keys = lambda hwnd, text: {"A": (16, 65), "b": (66,)}
+    pending = True
+
+    def info():
+        nonlocal pending
+        value = "Ab" if ("vk", 66, True) in inp.events else ""
+        if value and pending:
+            value, pending = "A", False
+        return {"name": "Message input", "control_type": 50003, "runtime_id": "1.2",
+                "value_hash": hashlib.sha256(value.encode()).hexdigest()[:16], "value_len": len(value)}
+
+    w.get_focused_element_info = info
+    assert not input_control.type_unicode_text("Ab", press_enter=True, adapters=ad, gate=g)["ok"]
+    assert not inp.events
+    result = input_control.type_unicode_text("Ab", adapters=ad, gate=g)
+    assert result["verified"] and not cap.calls
+    assert inp.events == [("vk", 16, False), ("vk", 65, False), ("vk", 65, True),
+                          ("vk", 16, True), ("vk", 66, False), ("vk", 66, True)]
+    inp.events.clear()
+    inp.on_event = lambda e: setattr(w, "fg", 2002)
+    assert not input_control.type_unicode_text("Ab", adapters=ad, gate=g)["ok"]
+    assert inp.events == [("vk", 16, False), ("vk", 16, True)]
+
+
+def test_composer_keys_do_not_apply_to_another_app_or_field(tmp_path, monkeypatch):
+    g, ad, w, _, inp, _, _ = _env_fixture(tmp_path, monkeypatch)
+    field = {"name": "Message input", "control_type": 50003, "runtime_id": "1.2"}
+    w.get_focused_element_info = lambda: field
+    w.printable_keys = lambda *a: (_ for _ in ()).throw(AssertionError("wrong editor"))
+    assert input_control.type_unicode_text("x", adapters=ad, gate=g)["ok"]
+    w.get_window_process_name = lambda pid: "Antigravity.exe"
+    field["name"] = "Search"
+    assert input_control.type_unicode_text("y", adapters=ad, gate=g)["ok"]
+    assert inp.events == [("char", "x"), ("char", "y")]
+
+
 def test_retry_does_not_launch_twice_or_accept_a_changed_request(tmp_path, monkeypatch):
     g, ad, _, _, _, launcher, _ = _env_fixture(tmp_path, monkeypatch)
     opts = dict(gate=g, adapters=ad, request_id="launch-1")

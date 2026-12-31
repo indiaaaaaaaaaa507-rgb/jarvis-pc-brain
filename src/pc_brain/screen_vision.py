@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .adapters import AdapterBundle, default_adapters, get_monitors_safe, is_window_elevated_safe
+from .adapters import AdapterBundle, browser_window, default_adapters, get_monitors_safe, is_window_elevated_safe
 from .config import (
     enable_dpi_awareness,
     get_screenshot_dir,
@@ -900,6 +900,10 @@ def find_on_screen(
         return {"ok": False, "blocked": True, "action_status": ActionStatus.BLOCKED.value, "code": ErrorCode.PAUSED.value, "reason": pause_reason, "requires_user": True}
 
     m = method.strip().lower()
+    if m == "auto":
+        hwnd = ad.win32.find_hwnd_by_title(window_title) if window_title else ad.win32.get_foreground_hwnd()
+        if browser_window(ad, hwnd):
+            m = "uia"
     hits: list[dict[str, Any]] = []
     if m in ("auto", "uia"):
         uia = inspect_screen_map(window_title=window_title, max_elements=400, timeout_s=2.0, compact=False, adapters=ad, gate=g)
@@ -942,7 +946,7 @@ def find_on_screen(
             width=top.get("w"),
             height=top.get("h"),
             from_xy=(cur_x, cur_y),
-            label=f"Found: {str(top.get('name') or query)[:40]}",
+            label="Found" if m == "uia" else f"Found: {str(top.get('name') or query)[:40]}",
             kind="box",
             color="#F59E0B" if ambiguous else "#38BDF8",
             duration_ms=2600,

@@ -22,6 +22,7 @@ from typing import Any, Callable
 from .adapters import (
     AdapterBundle,
     InputAdapter,
+    browser_window,
     default_adapters,
     get_async_keys_safe,
     get_focused_element_safe,
@@ -41,6 +42,7 @@ from .gate import GateService, get_gate
 from .models import ActionStatus, ErrorCode, TaskState
 from .overlay_bridge import show_input_activity, show_target_marker
 from .screen_vision import get_observation
+from . import security_guard
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -134,6 +136,7 @@ def build_motion_path(
     steps_override: int | None = None,
     bounds: tuple[int, int, int, int] | None = None,
     curved: bool = True,
+    target_size: int | None = None,
 ) -> list[tuple[int, int]]:
     """Generate a smooth minimum-jerk human-like cursor path ending at exact (tx, ty)."""
     _, prof = resolve_motion_mode(mode)
@@ -154,14 +157,14 @@ def build_motion_path(
     if curved and dist >= 24.0:
         # Deterministic slight perpendicular bow so paths feel smooth without randomness flakes.
         sign = 1.0 if ((sx + sy + tx + ty) % 2 == 0) else -1.0
-        arc = sign * min(28.0, dist * float(prof["curve"]))
+        arc = sign * min(12.0, max(1, target_size or 36) / 3, dist * float(prof["curve"]))
         nx, ny = -dy / dist, dx / dist
 
     pts: list[tuple[int, int]] = []
     for i in range(1, n_steps + 1):
         t = i / n_steps
         s = _min_jerk(t)
-        bow = 4.0 * t * (1.0 - t) * arc if i < n_steps else 0.0
+        bow = 4.0 * s * (1.0 - s) * arc
         px = sx + dx * s + nx * bow
         py = sy + dy * s + ny * bow
         if i == n_steps:
@@ -170,6 +173,9 @@ def build_motion_path(
             ix, iy = clamp_to_rect(px, py, bounds)
         else:
             ix, iy = int(round(px)), int(round(py))
+        # Stay within the segment's bounding box, including on negative monitors.
+        ix = max(min(sx, tx), min(max(sx, tx), ix))
+        iy = max(min(sy, ty), min(max(sy, ty), iy))
         if not pts or pts[-1] != (ix, iy):
             pts.append((ix, iy))
     if pts[-1] != (int(tx), int(ty)):
@@ -467,13 +473,19 @@ def _move_cursor_smooth(
     baseline_down_vks: set[int] | None = None,
     check_takeover: bool = True,
     curved: bool = True,
+    target_size: int | None = None,
 ) -> tuple[bool, str, str, int]:
     sx, sy = ad.win32.get_cursor_pos()
-    path = build_motion_path(sx, sy, tx, ty, mode=mode, steps_override=steps_override, bounds=bounds, curved=curved)
+    path = build_motion_path(sx, sy, tx, ty, mode=mode, steps_override=steps_override, bounds=bounds,
+                             curved=curved, target_size=target_size)
     name, prof = resolve_motion_mode(mode)
     total_ms = int(prof["duration_ms"] if duration_ms is None else max(0, min(int(duration_ms), 2000)))
     if name == "fast" and duration_ms is None:
         total_ms = min(total_ms, 36 + int(math.hypot(tx - sx, ty - sy) / 20))
+        if target_size:
+            # Use target width as a conservative shortcut for large controls.
+            difficulty = math.log2(1 + math.hypot(tx - sx, ty - sy) / max(1, target_size))
+            total_ms = min(total_ms, round(22 + 10 * difficulty))
     # Pace against the start time so IPC/guard overhead does not accumulate per step.
     started = ad.clock.monotonic()
     interval = total_ms / 1000 / max(1, len(path) - 1)
@@ -710,6 +722,7 @@ def mouse_action(
                 baseline_down_vks=baseline_vks,
                 check_takeover=True,
                 curved=True,
+                target_size=min(marker_bounds[2:]) if marker_bounds else None,
             )
             move_steps_emitted += n
             return ok_m, cm, rm
@@ -1189,7 +1202,7 @@ def smart_scroll(
 
         # Only initialize visual diff fallback when UIA ScrollPattern is unavailable.
         diff_baseline_ready = False
-        if before_scroll is None and allow_visual_fallback:
+        if before_scroll is None and allow_visual_fallback and not browser_window(ad, target_hwnd):
             try:
                 from .screen_vision import screen_diff
 
@@ -1313,6 +1326,7 @@ def send_hotkey(
     gate: GateService | None = None,
     expected_hwnd: int | None = None,
     expected_field: str | None = None,
+    browser_stamp: int | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     ad = adapters or default_adapters()
@@ -1360,10 +1374,8 @@ def send_hotkey(
         phases.append("act")
         try:
             for vk in vks:
-                if expected_field:
-                    field = get_focused_element_safe(ad) or {}
-                    if field.get("runtime_id") != expected_field or field.get("is_password"):
-                        return {"ok": False, "code": "TARGET_CHANGED", "detail": "focused_control_changed"}
+                if expected_field and not _field_matches(ad, target_hwnd, expected_field, browser_stamp):
+                    return {"ok": False, "code": "TARGET_CHANGED", "detail": "focused_control_changed"}
                 ok, c, r = _emit_guarded_vk(
                     inp,
                     g,
@@ -1455,6 +1467,28 @@ def _one_draft(ad, g, hwnd, text, request_id, payload, deadline):
     return result
 
 
+def _field_matches(ad, hwnd, expected, browser_stamp):
+    if browser_stamp is not None:
+        from .windows_engine import view
+        result = view.call("field", hwnd=hwnd, id=expected, stamp=browser_stamp, timeout=0.4)
+        return bool(result and result.get("ok"))
+    info = get_focused_element_safe(ad) or {}
+    return info.get("runtime_id") == expected and not info.get("is_password")
+
+
+def _desktop_prompt_keys(ad, hwnd, field, text):
+    # Antigravity's composer can silently discard VK_PACKET. Choose the layout
+    # before typing, without replaying an uncertain write or using the clipboard.
+    if not (field and field.get("name") == "Message input" and field.get("control_type") == 50003
+            and field.get("runtime_id") and not field.get("is_password") and text.isascii()
+            and text.isprintable() and hasattr(ad.win32, "printable_keys")):
+        return None
+    pid, _ = ad.win32.get_window_pid_and_start(hwnd)
+    if ad.win32.get_window_process_name(pid).casefold() == "antigravity.exe":
+        return ad.win32.printable_keys(hwnd, text)
+    return None
+
+
 def type_unicode_text(
     text: str,
     press_enter: bool = False,
@@ -1469,6 +1503,7 @@ def type_unicode_text(
     gate: GateService | None = None,
     expected_hwnd: int | None = None,
     expected_field: str | None = None,
+    browser_stamp: int | None = None,
 ) -> dict[str, Any]:
     """Focus-locked chunked Unicode typing (incl. Hindi/Devanagari & emoji) with pacing & post-action validation."""
     t0 = time.perf_counter()
@@ -1477,6 +1512,8 @@ def type_unicode_text(
     mode_name, prof = resolve_motion_mode(mode)
     # Normalize CRLF/CR to LF so Enter isn't emitted twice or as stray U+000D.
     norm_text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if security_guard.sensitive(norm_text):
+        return security_guard.blocked()
     req_payload = {"action": "type_text", "text": norm_text, "press_enter": press_enter}
     blocked = _guard_and_idem("type_text", dry_run, g, request_id, payload=req_payload)
     if blocked:
@@ -1499,7 +1536,11 @@ def type_unicode_text(
         ok_tg, tg_code, tg_status, tg_reason = _target_window_guard(target_hwnd, ad)
         if not ok_tg:
             return {"ok": False, "blocked": True, "action_status": tg_status, "code": tg_code, "reason": tg_reason, "requires_user": True, "phases": phases}
-        if ad.win32.is_focused_password_field():
+        if browser_stamp is not None and not (expected_field and not draft and chunk_size == 1 and not press_enter):
+            return {"ok": False, "code": "INVALID_INPUT", "detail": "Browser typing requires a guarded field."}
+        # With a native browser stamp the worker checks IsPassword and the runtime
+        # ID before every character, including the first. No second COM client.
+        if browser_stamp is None and ad.win32.is_focused_password_field():
             return {"ok": False, "blocked": True, "action_status": ActionStatus.BLOCKED.value, "code": ErrorCode.PROTECTED_TARGET.value, "reason": "password_or_protected_field", "requires_user": True, "phases": phases}
 
         show_input_activity("Typing", min(15000, 650 + len(norm_text) * (prof["type_pacing_ms"] + 4)))
@@ -1508,15 +1549,22 @@ def type_unicode_text(
         before_focus = get_focused_element_safe(ad) if verify_text else None
         if before_focus and not expected_field:
             expected_field = before_focus.get("runtime_id")
+        keys = _desktop_prompt_keys(ad, target_hwnd, before_focus, norm_text) if browser_stamp is None else None
+        if keys and press_enter:
+            return {"ok": False, "code": "INVALID_INPUT", "detail": "Verify the prompt before sending it."}
         inp = _input_of(ad, target_hwnd)
-        step = max(1, min(int(chunk_size), 4))
+        step = 1 if keys else max(1, min(int(chunk_size), 4))
         pace_s = max(0, min(int(prof["type_pacing_ms"] if pacing_ms is None else pacing_ms), 120)) / 1000.0
-        baseline_vks = _snapshot_baseline_down_vks(ad)
+        baseline_vks = set() if keys else _snapshot_baseline_down_vks(ad)
         held_enter: list[int] = []
         typed = 0
         phases.append("act")
         try:
             for i in range(0, len(norm_text), step):
+                started = ad.clock.monotonic()
+                if expected_field and not _field_matches(ad, target_hwnd, expected_field, browser_stamp):
+                    return {"ok": False, "code": "TARGET_CHANGED", "typed_chars": typed,
+                            "detail": "focused_control_changed"}
                 ok, c, r = _check_mid_action(
                     g,
                     ad,
@@ -1538,18 +1586,31 @@ def type_unicode_text(
                         "released_all": True,
                         "phases": phases,
                     }
-                if expected_field:
-                    current = get_focused_element_safe(ad) or {}
-                    if current.get("runtime_id") != expected_field or current.get("is_password"):
-                        return {"ok": False, "code": "TARGET_CHANGED", "typed_chars": typed,
-                                "detail": "focused_control_changed"}
                 for ch in norm_text[i : i + step]:
-                    rc = inp.send_unicode_char(ch)
-                    if rc < 1:
+                    if keys:
+                        held = []
+                        try:
+                            for vk in keys[ch]:
+                                ok, code, reason = _emit_guarded_vk(
+                                    inp, g, ad, target_hwnd, vk, deadline_mono=deadline_mono,
+                                    check_takeover=True, held_vks=set(held))
+                                if not ok:
+                                    return {"ok": False, "code": code, "reason": reason, "typed_chars": typed}
+                                held.append(vk)
+                        finally:
+                            released, _ = _release_held_vks(inp, held)
+                        if not released:
+                            return {"ok": False, "code": "UNKNOWN_OUTCOME", "released_all": False, "typed_chars": typed}
+                    elif inp.send_unicode_char(ch) < 1:
                         return {"ok": False, "status": "unknown", "action_status": ActionStatus.BLOCKED.value, "code": ErrorCode.UNKNOWN_OUTCOME.value, "typed_chars": typed, "phases": phases}
                     typed += 1
                 if pace_s > 0 and (i + step) < len(norm_text):
-                    ad.clock.sleep(pace_s)
+                    # Let the fast profile include UIA and pipe latency in each interval.
+                    remaining = pace_s
+                    if mode_name == "fast" and pacing_ms is None:
+                        remaining -= ad.clock.monotonic() - started
+                    if remaining > 0:
+                        ad.clock.sleep(remaining)
             if press_enter:
                 ok, c, r = _emit_guarded_vk(
                     inp, g, ad, target_hwnd, 0x0D, keyup=False, deadline_mono=deadline_mono, check_takeover=True, baseline_down_vks=baseline_vks
@@ -1574,6 +1635,20 @@ def type_unicode_text(
         ver_method = "focus_lost_after_type"
     elif verify_text and before_focus is not None and not before_focus.get("is_password"):
         after_focus = get_focused_element_safe(ad)
+        # Chromium can publish the final character after the key-up. Poll
+        # readback only, and only for a draft that started in an empty field.
+        if keys and before_focus.get("value_len") == 0:
+            for delay in (.012, .025, .05, .08):
+                if (not after_focus or after_focus.get("is_password")
+                        or after_focus.get("runtime_id") != expected_field
+                        or after_focus.get("value_len", len(norm_text)) >= len(norm_text)
+                        or g.get_effective_pause()[0]):
+                    break
+                ad.clock.sleep(delay)
+                focus_ok = ad.win32.get_foreground_hwnd() == target_hwnd
+                if not focus_ok or g.get_effective_pause()[0]:
+                    break
+                after_focus = get_focused_element_safe(ad)
         if after_focus is not None and not after_focus.get("is_password"):
             b_hash = before_focus.get("value_hash")
             a_hash = after_focus.get("value_hash")

@@ -52,6 +52,15 @@ class Win32Adapter(Protocol):
     def is_focused_password_field(self) -> bool: ...
 
 
+def browser_window(ad, hwnd):
+    """Disable implicit image fallbacks for browser and unidentified windows."""
+    if not hwnd:
+        return True
+    pid, _ = ad.win32.get_window_pid_and_start(hwnd)
+    exe = ad.win32.get_window_process_name(pid).casefold().removesuffix(".exe")
+    return exe in ("", "chrome", "brave", "msedge", "firefox", "vivaldi", "opera", "chromium")
+
+
 def choose_window(query: str, candidates: list[tuple[int, str, str]]) -> int | None:
     """Prefer an exact app identity over a mention inside a document title."""
     q = query.strip().casefold().removesuffix(".exe")
@@ -69,7 +78,8 @@ def choose_window(query: str, candidates: list[tuple[int, str, str]]) -> int | N
         if q in app_processes and exe not in app_processes[q]:
             continue
         if exe == q or q in app_processes:
-            score = 4
+            # Ignore Chromium's transient "Restore pages?" bubble when a real window exists.
+            score = 0 if title in ("restore pages?", "पृष्ठ पुनर्स्थापित करें?") else 4
         elif title == q:
             score = 3
         elif title.endswith((" - " + q, " — " + q, " – " + q)):
@@ -87,6 +97,46 @@ def choose_window(query: str, candidates: list[tuple[int, str, str]]) -> int | N
 
 
 class RealWin32Adapter:
+    def printable_keys(self, hwnd, text):
+        """Translate printable text for the target layout. Never produce shortcuts."""
+        import win32process
+
+        thread, _ = win32process.GetWindowThreadProcessId(hwnd)
+        get_layout = user32.GetKeyboardLayout
+        get_layout.restype = wintypes.HANDLE
+        layout = get_layout(thread)
+        if not layout:
+            return None
+        caps = bool(user32.GetKeyState(0x14) & 1)
+        keys = {}
+        for char in set(text):
+            code = user32.VkKeyScanExW(ctypes.c_wchar(char), wintypes.HANDLE(layout)) & 0xffff
+            vk, flags = code & 255, code >> 8
+            if flags not in (0, 1) or not (vk == 32 or 48 <= vk <= 57 or 65 <= vk <= 90
+                                          or 186 <= vk <= 192 or 219 <= vk <= 222):
+                return None
+            shift = bool(flags) != (caps and char.isalpha())
+            keys[char] = (0x10, vk) if shift else (vk,)
+        return keys
+
+    def focus_window_root(self, hwnd, pid, still_safe):
+        """Request focus on this top-level window only, never a page element."""
+        from pywinauto.uia_defines import IUIA
+
+        root = IUIA().iuia.ElementFromHandle(hwnd)
+        if (root and root.CurrentNativeWindowHandle == hwnd and root.CurrentProcessId == pid
+                and root.CurrentIsEnabled and not root.CurrentIsOffscreen and still_safe()):
+            root.SetFocus()
+
+    def app_running(self, executable: str) -> bool:
+        """Treat indeterminate process enumeration as busy rather than launch twice."""
+        import psutil
+        try:
+            return any((p.info.get("name") or "").casefold() == executable.casefold()
+                       for p in psutil.process_iter(["name"]))
+        except (OSError, psutil.Error):
+            return True
+
     def clipboard_sequence(self) -> int | None:
         return user32.GetClipboardSequenceNumber() or None
 

@@ -10,6 +10,7 @@ from .research import rank_lines, research
 from .screen_vision import find_on_screen, inspect_screen_map
 from .search_apps import window_action
 from .smart_actions import SHORTCUT_PRESETS
+from .security_guard import blocked, safe_label, sensitive
 
 BROWSERS = {"chrome": "chrome", "edge": "msedge", "brave": "brave", "firefox": "firefox"}
 BROWSER_KEYS = set("""new_tab close_tab reopen_tab next_tab prev_tab address_bar back forward history
@@ -31,10 +32,61 @@ class Intent:
     kind: str
     value: str = ""
     target: str = ""
+    role: str = ""
+    text: str = ""
 
 
 def app(s):
     return APPS.get(s.casefold(), s)
+
+
+def _browser_task(text):
+    # Only strip an explicit browser at the edge. "in" inside a label stays intact.
+    browser = r"(google chrome|microsoft edge|chrome|brave|edge|ब्रेव|क्रोम|एज)"
+    target = ""
+    if m := re.fullmatch(browser + r" (?:mein|me|में|pe|par|पर|पे|on) (.+)", text, re.I):
+        target, text = app(m[1]).casefold(), m[2]
+    elif m := re.fullmatch(r"(.+) (?:in|on) " + browser, text, re.I):
+        text, target = m[1], app(m[2]).casefold()
+    text = re.sub(r" (?:karo|kar do|करो|कर दो)$", "", text, flags=re.I)
+    name = text.casefold()
+    if name in ("browser map", "map browser", "browser dikhao", "ब्राउज़र दिखाओ"):
+        return Intent("browser_map", "all", target)
+    if name in ("tabs dikhao", "tab dikhao", "टैब दिखाओ"):
+        return Intent("browser_map", "tabs", target)
+    media = {"play": "play", "pause": "pause", "mute": "mute", "unmute": "unmute",
+             "chalao": "play", "roko": "pause", "चलाओ": "play", "रोको": "pause",
+             "म्यूट": "mute", "अनम्यूट": "unmute", "पॉज़": "pause"}
+    if m := re.fullmatch(r"(?:(?:youtube|यूट्यूब) )?(?:(?:video|वीडियो) (.+)|(.+) (?:video|वीडियो))", name):
+        action = media.get(m[1] or m[2])
+        if action:
+            return Intent("browser_media", action, target, "button")
+    if m := re.fullmatch(r"(?:(?:switch to|go to|select|focus) )?(?:tab|टैब) (?:number |नंबर |#)?([1-9१-९]\d?)(?: (?:pe jao|par jao|पर जाओ|kholo|खोलो))?", name):
+        return Intent("browser_index", str(int(m[1])), target, "tab")
+    if m := re.fullmatch(r"(?:list|show) (tabs|links|buttons|fields|toolbar|controls)(?: page ([1-9]\d?))?", name):
+        return Intent("browser_map", m[1], target, text=m[2] or "1")
+    if m := re.fullmatch(r"(?:locate|where is|hover(?: over)?|ढूंढो) (?:(tab|link|button|field|toolbar) )?(.+)", text, re.I):
+        return Intent("browser_hover" if name.startswith("hover") else "browser_locate",
+                      m[2], target, (m[1] or "").casefold())
+    if m := re.fullmatch(r"(?:switch to|select|focus) tab (.+)", text, re.I):
+        return Intent("browser_switch", m[1], target, "tab")
+    if m := re.fullmatch(r"(?:switch to (.+) tab|(.+?) (?:tab (?:pe|par) jao|टैब पर जाओ))", text, re.I):
+        return Intent("browser_switch", m[1] or m[2], target, "tab")
+    if m := re.fullmatch(r"(?:close tab (.+)|close (.+) tab|(.+?) (?:tab band|टैब बंद))", text, re.I):
+        return Intent("browser_close", m[1] or m[2] or m[3], target, "tab")
+    if m := re.fullmatch(r"click (link|button|toolbar) (.+)", text, re.I):
+        return Intent("browser_click", m[2], target, m[1].casefold())
+    if m := re.fullmatch(r"(?:focus|click) field (.+)", text, re.I):
+        return Intent("browser_focus", m[1], target, "field")
+    if m := re.fullmatch(r"(.+?) (field|box|button|link|फ़ील्ड|बॉक्स|बटन|लिंक) (?:pe|par|पर) (click|क्लिक|hover)", text, re.I):
+        role = {"button": "button", "बटन": "button", "link": "link", "लिंक": "link"}.get(m[2].casefold(), "field")
+        action = "hover" if m[3].casefold() == "hover" else "focus" if role == "field" else "click"
+        return Intent("browser_" + action, m[1], target, role)
+    if m := re.fullmatch(r"(.+?) (?:field|box|फ़ील्ड|बॉक्स) (?:me|mein|में) (.+) (?:type|likho|टाइप|लिखो)", text, re.I):
+        return Intent("browser_type", m[1], target, "field", m[2])
+    if m := re.fullmatch(r"type (.+?) into field (.+)", text, re.I):
+        return Intent("browser_type", m[2], target, "field", m[1])
+    return None
 
 
 def _search(text):
@@ -66,6 +118,8 @@ def parse(text: str) -> Intent | None:
     text = re.sub(r"^(?:hey jarvis|jarvis|जार्विस|please)[, ]+", "", text, flags=re.I)
     if m := re.fullmatch(r"(?:research karo|research|explain|समझाओ|रिसर्च करो) (.+)", text, re.I):
         return Intent("research", m[1])
+    if browser_task := _browser_task(text):
+        return browser_task
     if search := _search(text):
         return search
     if m := re.fullmatch(r"(.+?) (?:khol do|kholo|खोलो|खोल दो|open karo|ओपन करो)", text, re.I):
@@ -104,16 +158,18 @@ def _fail(code, detail, **more):
     return {"ok": False, "code": code, "detail": detail, **more}
 
 
-def _observe(task, ad, gate, hwnd):
+def _observe(task, ad, gate, hwnd, browser=False):
     window = str(hwnd) if task.target else None
     if task.kind == "mark":
-        result = find_on_screen(task.value, window_title=window, show_marker=True, max_results=3,
+        result = find_on_screen(task.value, window_title=window, method="uia" if browser else "auto",
+                                show_marker=True, max_results=3,
                                 adapters=ad, gate=gate)
         if result.get("ambiguous"):
             return _fail("AMBIGUOUS", "Several matches. Give a more specific name.")
         if not result.get("overlay_marked"):
             return {**result, "ok": False, "code": "MARKER_UNAVAILABLE" if result.get("count") else result.get("code")}
-        return {"ok": True, "code": "OK", "overlay_marked": True, "match": result["matches"][0]["name"][:80]}
+        return {"ok": True, "code": "OK", "overlay_marked": True, "untrusted": True,
+                "match": safe_label(result["matches"][0]["name"])[:80]}
     result = inspect_screen_map(window_title=window, compact=False, max_elements=400, adapters=ad, gate=gate)
     if not result["ok"]:
         return result
@@ -146,7 +202,7 @@ def _scan(task, ad, gate, hwnd, identity):
             return data
         views += 1
         lines = [e["name"] for e in data["elements"] if e["type"] in ("Text", "Hyperlink", "ListItem", "Document", "Heading")]
-        matches = [line for line in lines if task.value.casefold() in line.casefold()]
+        matches = [safe_label(line) for line in lines if task.value.casefold() in line.casefold()]
         if matches:
             return {"ok": True, "code": "OK", "points": list(dict.fromkeys(matches))[:4],
                     "verified": True, "untrusted": True, "scope": "visible match", "views": views}
@@ -170,6 +226,9 @@ def _scan(task, ad, gate, hwnd, identity):
 
 def execute(task, *, dry_run, request_id, gate, adapters):
     """Bounded skills with per-step checks and no automatic retry of mutations."""
+    if sensitive(task.target) or (task.kind in ("find", "mark", "scan", "read", "research", "google_research")
+                                  and sensitive(task.value)):
+        return blocked()
     if task.kind in ("google", "youtube"):
         from .visible_search import search
         return search(task.kind, task.value, task.target, dry_run=dry_run, request_id=request_id,
@@ -182,12 +241,18 @@ def execute(task, *, dry_run, request_id, gate, adapters):
         return research(task.value, gate=gate, google_only=task.kind == "google_research")
     if task.kind == "find" and len(task.value) > 150:
         return _fail("INVALID_INPUT", "Find text must be at most 150 characters.")
+    from .browser_controls import TAB_KEYS, browser_command
+    if task.kind.startswith("browser_"):
+        return browser_command(task, adapters, gate, request_id, dry_run)
     shortcuts = []
     if task.kind == "find":
         shortcuts = ["find"]
     if task.kind == "shortcut":
         shortcuts = ["select_all", "copy"] if task.value == "copy_all" else [task.value]
     if dry_run:
+        if task.kind == "shortcut" and task.value == "close_tab" and task.target.casefold() != "firefox":
+            return {"ok": True, "code": "DRY_RUN", "target": task.target or "foreground",
+                    "plan": ["focus_browser", "selected_tab", "tab_close_control", "verify_close"], "keys": []}
         return {"ok": True, "code": "DRY_RUN", "target": task.target or "foreground",
                 "plan": (["focus"] if task.target else []) + [task.kind],
                 "keys": [SHORTCUT_PRESETS[k] for k in shortcuts]}
@@ -216,19 +281,25 @@ def execute(task, *, dry_run, request_id, gate, adapters):
             return _fail("WRONG_APP", "The window belongs to a different application.")
         if request_id:
             gate.record_idempotency(request_id, {"ok": False, "code": "UNKNOWN_OUTCOME"}, payload=payload)
+        gate.record_emitted_cursor(*ad.win32.get_cursor_pos())
         if target and hwnd != ad.win32.get_foreground_hwnd():
             focused = window_action("focus", str(hwnd), adapters=ad, gate=gate)
             if not focused["ok"]:
                 return focused
         if (ad.win32.get_foreground_hwnd() != hwnd or ad.win32.get_window_pid_and_start(hwnd) != (pid, start)):
             return _fail("TARGET_CHANGED", "Window changed.")
+        browser = exe in BROWSERS.values()
         if task.kind in ("read", "mark"):
-            result = _observe(task, ad, gate, hwnd)
+            result = _observe(task, ad, gate, hwnd, browser)
         elif task.kind == "scan":
             result = _scan(task, ad, gate, hwnd, (pid, start))
         elif task.kind == "scroll":
             result = smart_scroll(direction=task.value, window_title=str(hwnd) if target else None,
+                                  allow_visual_fallback=not browser,
                                   adapters=ad, gate=gate)
+        elif task.kind == "shortcut" and task.value in TAB_KEYS and exe in ("chrome", "brave", "msedge"):
+            from .browser_controls import tab_shortcut
+            result = tab_shortcut(task.value, SHORTCUT_PRESETS[task.value], hwnd, (pid, start), ad, gate)
         else:
             result = _shortcuts(task, shortcuts, ad, gate, hwnd)
         gate.record_idempotency(request_id, result, payload=payload)

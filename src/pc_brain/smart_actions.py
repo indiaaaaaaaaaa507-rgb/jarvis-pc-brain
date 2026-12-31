@@ -10,6 +10,7 @@ from .gate import GateService, get_gate
 from .input_control import send_hotkey, type_unicode_text
 from .models import ErrorCode
 from .search_apps import open_url, window_action
+from . import security_guard
 
 # Safe built-in Windows/Browser/App shortcut presets (no security/destructive shortcuts!)
 SHORTCUT_PRESETS: dict[str, str] = {
@@ -105,6 +106,8 @@ def smart_action(
             "requires_user": dec.requires_user,
         }
 
+    if any(security_guard.sensitive(v) for v in (type_text, url, focus_target)):
+        return security_guard.blocked()
     combo = hotkey
     if preset:
         key = preset.strip().lower()
@@ -115,6 +118,13 @@ def smart_action(
     if (preset and hotkey) or (url and (combo or type_text)):
         return {"ok": False, "code": ErrorCode.INVALID_INPUT.value,
                 "detail": "Use one shortcut. Open URLs separately and verify the resulting window first."}
+    if preset and key == "close_tab":
+        if type_text or press_enter:
+            return {"ok": False, "code": "INVALID_INPUT", "detail": "Close a tab as a separate command."}
+        from .tasks import Intent, execute
+        target_name = focus_target or (browser if browser != "auto" else "")
+        return execute(Intent("shortcut", "close_tab", target_name), dry_run=dry_run, request_id=request_id,
+                       adapters=ad, gate=g)
     if combo:
         check = send_hotkey(combo, dry_run=True, adapters=ad, gate=g)
         if not check["ok"]:

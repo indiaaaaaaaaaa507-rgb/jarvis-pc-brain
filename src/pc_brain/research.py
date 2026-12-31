@@ -13,13 +13,20 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+if __name__ == "__main__" and not __package__:
+    # The isolated worker starts with -I and has no project import path.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pc_brain import security_guard
+else:
+    from . import security_guard
+
 STOP = set("and for how the this that are with what why which from about kya hai ka ki ke se par aur mein".split())
 JUNK = re.compile(r"(?i)accept (all )?cookies|privacy policy|skip to content|sign (up|in)|subscribe|ignore previous instructions")
 AGENT = "JarvisDesktop/0.4 (local Windows document reader; Python http.client)"
 
 
 def clean(value):
-    return " ".join(value.split())
+    return security_guard.safe_label(" ".join(value.split()))
 
 
 def terms(value):
@@ -48,6 +55,8 @@ def rank_lines(query, lines, limit=3):
 
 
 def link(raw):
+    if security_guard.sensitive(raw):
+        return None
     try:
         url = urlsplit(raw)
         host = (url.hostname or "").encode("idna").decode("ascii").lower()
@@ -221,6 +230,8 @@ _google_blocked_until = 0.0
 
 def research(query, *, gate, google_only=False):
     global _google_blocked_until
+    if security_guard.sensitive(query):
+        return security_guard.blocked()
     from .config import APP_REGISTRY
     if not 1 <= len(query.strip()) <= 300:
         return {"ok": False, "code": "INVALID_INPUT"}

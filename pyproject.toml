@@ -1,6 +1,6 @@
 [project]
 name = "jarvis-pc-brain"
-version = "0.5.0"
+version = "0.7.0"
 description = "Zero-cost, zero-API, fail-closed local MCP server giving Codex and Antigravity deep Windows screen vision, precision input, scoped project memory, Office and media tools."
 requires-python = ">=3.12"
 dependencies = [

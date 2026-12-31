@@ -253,6 +253,9 @@ def open_url(
     ad = adapters or default_adapters()
     g = gate or get_gate()
     from .visible_search import plain_search_url, search
+    from . import security_guard
+    if security_guard.sensitive(url):
+        return security_guard.blocked()
     if not new_window and (intent := plain_search_url(url)):
         return search(*intent, browser, adapters=ad, gate=g, dry_run=dry_run, request_id=request_id)
     if browser == "auto":
@@ -302,6 +305,57 @@ def _find_hwnd(target: str) -> int | None:
     return default_adapters().win32.find_hwnd_by_title(target)
 
 
+def _focus_window(hwnd, ad, gate):
+    """Windows may decline background activation. Verify every focus request."""
+    import win32con
+    import win32gui
+    from .input_control import _snapshot_baseline_down_vks, _target_window_guard
+
+    win = ad.win32
+    previous = win.get_foreground_hwnd()
+    identity = win.get_window_pid_and_start(hwnd)
+    cursor = win.get_cursor_pos()
+
+    def unchanged():
+        return (not gate.get_effective_pause()[0] and win.get_foreground_hwnd() == previous
+                and win.get_window_pid_and_start(hwnd) == identity and win.get_cursor_pos() == cursor
+                and not _snapshot_baseline_down_vks(ad) and _target_window_guard(hwnd, ad)[0]
+                and _target_window_guard(previous, ad)[0])
+
+    def acquired():
+        for _ in range(15):
+            if gate.get_effective_pause()[0] or win.get_window_pid_and_start(hwnd) != identity:
+                return False
+            active = win.get_foreground_hwnd()
+            if active == hwnd:
+                return True
+            if active and active != previous:
+                return False
+            ad.clock.sleep(.008)
+        return False
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    if win.get_foreground_hwnd() == previous and not gate.get_effective_pause()[0]:
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+    if acquired():
+        return True
+    focus = getattr(win, "focus_window_root", None)
+    if not focus or not previous or not all(identity) or not unchanged():
+        return False
+    supported = ("brave.exe", "chrome.exe", "msedge.exe", "antigravity.exe", "chatgpt.exe", "codex.exe")
+    if win.get_window_process_name(identity[0]).casefold() not in supported:
+        return False
+    try:
+        focus(hwnd, identity[0], unchanged)
+    except Exception:
+        return False
+    return acquired()
+
+
 def window_action(
     action: str,
     title_or_hwnd: str,
@@ -343,18 +397,9 @@ def window_action(
         if again:
             return again
         if act == "focus":
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            try:
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                # Windows can refuse background focus. Never type into the fallback app.
-                pass
-            for _ in range(15):
-                if ad.win32.get_foreground_hwnd() == hwnd:
-                    break
-                ad.clock.sleep(0.008)
-            if ad.win32.get_foreground_hwnd() != hwnd:
+            if not _focus_window(hwnd, ad, g):
+                if g.get_effective_pause()[0]:
+                    return {"ok": False, "blocked": True, "code": ErrorCode.PAUSED.value, "reason": "paused"}
                 return {"ok": False, "blocked": True, "code": ErrorCode.TARGET_CHANGED.value, "reason": "focus_refused"}
         elif act == "minimize":
             win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)

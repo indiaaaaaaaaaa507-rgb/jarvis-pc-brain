@@ -51,6 +51,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
     "send_hotkey": ToolPolicy("input", allow_when_paused=False, requires_arm=True, side_effect=True, idempotent=False, timeout_s=3.0),
     "type_unicode_text": ToolPolicy("input", allow_when_paused=False, requires_arm=True, side_effect=True, idempotent=False, timeout_s=15.0),
     "jarvis": ToolPolicy("input", requires_arm=True, side_effect=True, idempotent=False, timeout_s=20.0),
+    "jarvis_batch": ToolPolicy("input", requires_arm=True, side_effect=True, idempotent=False, timeout_s=20.0),
     "smart_action": ToolPolicy("input", allow_when_paused=False, requires_arm=True, side_effect=True, idempotent=False, timeout_s=10.0),
     # Launch / window control (requires user-armed session!)
     "window_action": ToolPolicy("launch", allow_when_paused=False, requires_arm=True, side_effect=True, idempotent=False, timeout_s=4.0),

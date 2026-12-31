@@ -4,6 +4,7 @@ clean Connection closing (no WinError 32 leaks), online backup API, and lossless
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -304,6 +305,9 @@ def remember(
     clean_key = (key or "").strip()
     clean_cat = (category or "note").strip().lower()
     clean_content = (content or "").strip()
+    from . import security_guard
+    if any(security_guard.sensitive(v) for v in (clean_key, clean_content, clean_cat, tags, project_id, source_path)):
+        return security_guard.blocked()
     ok_pid, clean_pid = _validate_project_id(project_id if project_id is not None else GLOBAL_PROJECT_ID)
     if not ok_pid:
         return {"ok": False, "code": ErrorCode.INVALID_INPUT.value, "detail": "invalid_or_empty_project_id"}
@@ -342,8 +346,51 @@ def remember(
 
 
 def _fts_query(raw: str) -> str:
-    tokens = [t.replace('"', "").replace("*", "") for t in raw.strip().split() if t.strip()]
-    return " OR ".join(f'"{tok}"*' for tok in tokens if tok)
+    # Quote terms as literals. Operators, quotes and punctuation cannot become FTS syntax.
+    tokens = dict.fromkeys(t[:96].replace('"', '""') for t in raw.strip().split()[:24] if any(c.isalnum() for c in t))
+    return " OR ".join(f'"{tok}"*' for tok in tokens)
+
+
+# Small, explicit vocabulary for this PC. A second ranked FTS pass needs no
+# model downloads or native extensions. Keep literal identifiers first.
+_CONCEPTS = (
+    ("ffmpeg", "nvenc", "h264_nvenc", "encoding", "render", "export", "एक्सपोर्ट"),
+    ("speedup", "speed", "fast", "benchmark", "latency", "performance", "tez", "तेज", "स्पीड"),
+    ("browser", "brave", "chrome", "ब्रेव", "ब्राउज़र", "क्रोम"),
+    ("youtube", "यूट्यूब", "gaane", "gane", "songs", "गाने"),
+    ("presentation", "slides", "deck", "pptx", "powerpoint", "स्लाइड"),
+    ("आवाज़", "voice", "speech", "awaaz", "audio", "microphone"),
+    ("cursor", "pointer", "mouse", "माउस", "कर्सर"),
+    ("kholo", "launch", "open", "खोलो"),
+)
+
+
+def _related_query(query):
+    terms = set(re.findall(r"[\w\u0900-\u097f]+", query.casefold()))
+    groups = [group for group in _CONCEPTS if not terms.isdisjoint(group)]
+    # Do not expand a specific name into a generic match for a whole category.
+    if not groups or len(groups) > 4:
+        return ""
+    remaining = terms.difference(*groups) - {"video", "वीडियो", "ka", "ki", "ke", "का", "की", "के"}
+    clauses = ["(" + _fts_query(" ".join(group)) + ")" for group in groups]
+    if remaining:
+        extra = _fts_query(" ".join(sorted(remaining)))
+        if not extra:
+            return ""
+        clauses.append("(" + extra + ")")
+    return " AND ".join(clauses)
+
+
+def _fuse(query, literal, related, limit):
+    scores, rows = {}, {}
+    for hits in (literal, related):
+        for rank, row in enumerate(hits, 1):
+            idx = row["id"]
+            rows[idx] = row
+            scores[idx] = scores.get(idx, 0) + 1 / (60 + rank)
+    needle = query.casefold().strip()
+    order = sorted(rows, key=lambda i: (rows[i]["key"].casefold() != needle, -scores[i]))
+    return [dict(rows[i]) for i in order[:limit]]
 
 
 def recall(
@@ -361,6 +408,8 @@ def recall(
     allowed_pids = [pid] + ([GLOBAL_PROJECT_ID] if (include_global and pid != GLOBAL_PROJECT_ID) else [])
     ph = ",".join("?" * len(allowed_pids))
     fts = _fts_query(query)
+    if query.strip() and not fts:
+        return []
     try:
         migrate_up(db_path)
         with _open_conn(db_path) as conn:
@@ -384,11 +433,16 @@ def recall(
                 if category:
                     sql += " AND m.category=?"
                     params.append(category.strip().lower())
-                sql += " ORDER BY bm25(memories_fts) LIMIT ?"
-                params.append(limit)
+                sql += " ORDER BY bm25(memories_fts), m.id LIMIT ?"
+                related = _related_query(query)
+                params.append(limit * 3 if related else limit)
                 rows = conn.execute(sql, params).fetchall()
+                if related:
+                    expanded = conn.execute(sql, [related, *params[1:]]).fetchall()
+                    if expanded:
+                        return _fuse(query, rows, expanded, limit)
                 if rows:
-                    return [dict(r) for r in rows]
+                    return [dict(r) for r in rows[:limit]]
             except sqlite3.OperationalError:
                 pass
             like = f"%{query.strip()}%"

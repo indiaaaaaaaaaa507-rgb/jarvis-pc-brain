@@ -13,9 +13,7 @@ import threading
 import time
 import uuid
 
-EXE = Path(__file__).resolve().parents[2] / "native/bin/Release/net9.0-windows/Jarvis.Windows.Live.exe"
-if not EXE.is_file():
-    EXE = EXE.with_name("Jarvis.Windows.exe")
+EXE = Path(__file__).resolve().parents[2] / "native/bin/Release/net9.0-windows/Jarvis.Windows.Browser.exe"
 
 
 def _reader(stream, responses, pending):
@@ -93,23 +91,28 @@ class Worker:
                 return None  # Never reconnect to replay an input event.
             if time.monotonic() < self.retry_after or not EXE.is_file():
                 return None
-            try:
-                if self.stream is None:
-                    self._connect()
-                raw = json.dumps({"op": op, **data}, separators=(",", ":")).encode()
-                if len(raw) > 4096 or self.stream.write(struct.pack("<I", len(raw)) + raw) != len(raw) + 4:
-                    raise OSError("short pipe write")
-                self.pending.set()  # Windows serializes synchronous reads and writes on a pipe handle.
-                response = self.responses.get(timeout=timeout)
-                if not isinstance(response, dict):
-                    raise OSError("no response")
-                self.error = None
-                return response
-            except (OSError, queue.Empty, ValueError, subprocess.TimeoutExpired) as exc:
-                self.error = "timeout" if isinstance(exc, queue.Empty) else type(exc).__name__
-                self.close()
-                self.retry_after = time.monotonic() + 4
-                return None
+            allow_reconnect = self.role == "view" and op != "emit" and generation is None
+            for attempt in range(2 if allow_reconnect else 1):
+                reused = self.stream is not None
+                try:
+                    if self.stream is None:
+                        self._connect()
+                    raw = json.dumps({"op": op, **data}, separators=(",", ":")).encode()
+                    if len(raw) > 4096 or self.stream.write(struct.pack("<I", len(raw)) + raw) != len(raw) + 4:
+                        raise OSError("short pipe write")
+                    self.pending.set()  # Windows serializes synchronous reads and writes on a pipe handle.
+                    response = self.responses.get(timeout=timeout)
+                    if not isinstance(response, dict):
+                        raise OSError("no response")
+                    self.error = None
+                    return response
+                except (OSError, queue.Empty, ValueError, subprocess.TimeoutExpired) as exc:
+                    self.error = "timeout" if isinstance(exc, queue.Empty) else type(exc).__name__
+                    self.close()
+                    if allow_reconnect and reused and attempt == 0 and not isinstance(exc, queue.Empty):
+                        continue
+                    self.retry_after = time.monotonic() + 4
+                    return None
 
     def ready(self):
         reply = self.call("ping")
